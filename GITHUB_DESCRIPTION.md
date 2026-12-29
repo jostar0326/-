@@ -19,17 +19,17 @@ English:
 
 ## Release 标题
 
-`MHRise 模型工坊 v3.5.0`
+`MHRise 模型工坊 v3.5.1`
 
 ## Release 说明（可直接粘贴）
 
 ```markdown
-# MHRise 模型工坊 v3.5.0
+# MHRise 模型工坊 v3.5.1
 
 MHRise / Sunbreak 外观 MOD 的模型、MDF 材质与贴图预览编辑器。
 
 ## 下载
-- Android 离线 APK：见下方 Assets（`MHRise模型工坊-v3.5.0.apk`）
+- Android 离线 APK：见下方 Assets（`MHRise模型工坊-v3.5.1.apk`）
 
 ## 功能
 - 导入 `.mesh` + `.mdf2`、散件 zip、含 pak 的 mod zip

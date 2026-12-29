@@ -22,7 +22,7 @@
 
 ## 下载 App
 
-最新 APK 在 Releases 中（或本仓库 `release/` 目录下的 v3.5.0 APK）。
+最新 APK 在 Releases 中（或本仓库 `release/` 目录下的 v3.5.1 APK）。
 
 Android 版首次启动会解压内置便携 Python 运行时（约 10–30 秒），之后导入模型即可使用；导出的文件在系统下载目录。
 

@@ -2255,11 +2255,8 @@ function pickImportFiles() {
 }
 
 function saveDebug(tag, text) {
-  try {
-    if (!window.MHRSApp || typeof MHRSApp.saveFile !== 'function') return;
-    const line = '[' + new Date().toISOString() + '] ' + tag + ': ' + String(text).slice(0, 8000) + '\n';
-    MHRSApp.saveFile('modstudio-debug-' + Date.now() + '.log', btoa(unescape(encodeURIComponent(line))));
-  } catch (e) {}
+  // 发布版不向下载目录写调试日志；只保留控制台调试信息。
+  try { console.debug('[' + tag + '] ' + String(text).slice(0, 1000)); } catch (e) {}
 }
 
 window.__nativeImportReady = async function () {

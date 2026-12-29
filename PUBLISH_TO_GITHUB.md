@@ -23,7 +23,7 @@ gh repo edit --description "怪物猎人崛起/曙光外观 MOD 的模型、MDF 
 git init
 git branch -M main
 git add .
-git commit -m "Initial commit: MHRise Mod Studio v3.5.0"
+git commit -m "Initial commit: MHRise Mod Studio v3.5.1"
 git remote add origin https://github.com/<你的用户名>/<仓库名>.git
 git push -u origin main
 ```
@@ -33,14 +33,14 @@ git push -u origin main
 ## 3. 上传 APK 作为 Release
 
 ```bash
-git tag v3.5.0
-git push origin v3.5.0
+git tag v3.5.1
+git push origin v3.5.1
 ```
 
 在 GitHub 仓库的 **Releases → Draft a new release** 中：
-- Tag 选 `v3.5.0`
-- 标题：`MHRise 模型工坊 v3.5.0`
-- 上传 `release/MHRise模型工坊-v3.5.0.apk`
+- Tag 选 `v3.5.1`
+- 标题：`MHRise 模型工坊 v3.5.1`
+- 上传 `release/MHRise模型工坊-v3.5.1.apk`
 - 说明可以复制 README 的功能简介和安装说明
 
 ## 4. 仓库设置建议
