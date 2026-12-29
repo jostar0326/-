@@ -1,0 +1,671 @@
+import weakref
+from PySide6.QtWidgets import QMessageBox
+from file_handlers.rsz.rsz_data_types import (
+    ArrayData,
+    ObjectData,
+    UserDataData,
+    is_reference_type,
+)
+from file_handlers.rsz.rsz_instance_operations import RszInstanceOperations
+from file_handlers.rsz.utils.rsz_tree_utils import append_array_element_node
+from file_handlers.rsz.utils.rsz_field_utils import (
+    create_field_from_definition,
+    get_reference_id_and_type,
+    is_type_assignable,
+    iter_field_reference_entries,
+)
+from file_handlers.rsz.utils.rsz_instance_defaults import apply_instance_defaults
+from file_handlers.rsz.rsz_object_operations import RszObjectOperations
+
+class RszArrayOperations:
+    def __init__(self, viewer):
+        self._viewer = weakref.ref(viewer)
+        self.scn = viewer.scn
+        self.type_registry = viewer.type_registry
+
+    @property
+    def viewer(self):
+        return self._viewer()
+
+    def create_array_element(
+        self,
+        element_type,
+        array_data,
+        direct_update=False,
+        array_item=None,
+        userdata_string=None,
+        notify=True,
+    ):
+        element_class = getattr(array_data, 'element_class', None) if array_data else None
+        
+        if not self.type_registry or not array_data or not element_class:
+            if notify:
+                QMessageBox.warning(
+                    self.viewer,
+                    "Error",
+                    "Missing required data for array element creation",
+                )
+            return None
+            
+        type_info, type_id = self.type_registry.find_type_by_name(element_type)
+        reference_array = element_class in {ObjectData, UserDataData}
+        if reference_array and not type_info:
+            if notify:
+                QMessageBox.warning(
+                    self.viewer,
+                    "Error",
+                    f"Type not found in registry: {element_type}",
+                )
+            return None
+        if reference_array and array_data.orig_type and not is_type_assignable(
+            self.type_registry, element_type, array_data.orig_type
+        ):
+            if notify:
+                QMessageBox.warning(
+                    self.viewer,
+                    "Error",
+                    f"Type {element_type} is not assignable to {array_data.orig_type}",
+                )
+            return None
+        
+        if element_class == ObjectData:
+            new_element = self._create_new_object_instance_for_array(
+                type_id, type_info, element_type, array_data, notify=notify
+            )
+        elif element_class == UserDataData:
+            new_element = self._create_new_userdata_instance_for_array(
+                type_id,
+                type_info,
+                element_type,
+                array_data,
+                userdata_string,
+                notify=notify,
+            )
+        else:
+            new_element = self.viewer._create_default_field(element_class, array_data.orig_type)
+        
+        if new_element:
+            array_data.values.append(new_element)
+            self.viewer.mark_modified()
+            
+            if direct_update and array_item:
+                self._add_element_to_ui_direct(array_item, new_element)
+            if notify:
+                QMessageBox.information(
+                    self.viewer,
+                    "Element Added",
+                    f"New {element_type} element added successfully.",
+                )
+            
+        return new_element
+
+
+    def _create_new_userdata_instance_for_array(
+        self,
+        type_id,
+        type_info,
+        element_type,
+        array_data,
+        userdata_string=None,
+        notify=True,
+    ):
+        object_ops = RszObjectOperations(self.viewer)
+        
+        parent_data = self._find_array_parent_data(array_data, notify=notify)
+        if not parent_data:
+            raise RuntimeError("Warning: Could not find parent data for array, using fallback insertion")
+        else:
+            parent_instance_id, parent_field_name = parent_data
+            next_instance_id = self._calculate_array_element_insertion_index(parent_instance_id, parent_field_name)
+
+        # Instance 0 is the null instance.
+        if next_instance_id == 0:
+            next_instance_id = 1
+        
+        final_string = userdata_string if userdata_string is not None else element_type
+            
+        instance_id = object_ops._create_userdata_instance_for_field(element_type, next_instance_id, final_string)
+        
+        if instance_id is not None and instance_id >= 0:
+            if not hasattr(self.scn, 'has_embedded_rsz') or not self.scn.has_embedded_rsz:
+                crc_val = int(type_info.get("crc", "0"), 16) if type_info else 0
+                object_ops._ensure_header_userdata_string(final_string, type_id, crc_val)
+                
+            userdata = UserDataData(instance_id, final_string, element_type)
+            userdata._container_array = array_data
+            if hasattr(userdata, '_container_array') and userdata._container_array:
+                userdata._container_array.modified = True
+            return userdata
+        else:
+            print("Failed to create UserDataData, returning empty")
+            return UserDataData(0, "", element_type)
+                
+
+    def _create_new_object_instance_for_array(
+        self, type_id, type_info, element_type, array_data, notify=True
+    ):
+        parent_data = self._find_array_parent_data(array_data, notify=notify)
+        if not parent_data:
+            return None
+        parent_instance_id, parent_field_name = parent_data
+        
+        insertion_index = self._calculate_array_element_insertion_index(parent_instance_id, parent_field_name)
+        
+        new_instance = self.viewer._initialize_new_instance(type_id, type_info)
+        if not new_instance or new_instance.type_id == 0:
+            if notify:
+                QMessageBox.warning(
+                    self.viewer,
+                    "Error",
+                    f"Failed to create valid instance with type {element_type}",
+                )
+            return None
+        
+        class NestedObjectNode:
+            def __init__(self, type_info, type_id, field_name=None, parent=None):
+                self.type_info = type_info
+                self.type_id = type_id
+                self.field_name = field_name  # Field name in parent that references this
+                self.parent = parent
+                self.children = []
+                self.instance_id = 0  # Will be set when instance is created
+                self.fields = {}
+                self.nested_objects = set()
+                self.field_order = []
+                
+            def add_child(self, child):
+                self.children.append(child)
+                
+        root_node = NestedObjectNode(type_info, type_id)
+        
+        def analyze_nested_objects(node, visited_types=None):
+            if visited_types is None:
+                visited_types = set()
+                
+            # Avoid infinite recursion with circular references
+            type_name = node.type_info.get("name", "")
+            if type_name in visited_types:
+                return
+            visited_types.add(type_name)
+            
+            node.fields = {}
+            
+            for field_def in node.type_info.get("fields", []):
+                field_data = create_field_from_definition(self.viewer, field_def)
+                if field_data is None:
+                    continue
+                field_name, field_obj, field_orig_type, field_array, _ = field_data
+                
+                if field_obj:
+                    node.fields[field_name] = field_obj
+                    
+                    if is_reference_type(field_obj) and field_orig_type and not field_array:
+                        node.field_order.append((field_name, field_def.get("type", "unknown").lower(), field_orig_type, field_obj))
+                    
+                    if isinstance(field_obj, ObjectData) and field_orig_type and not field_array:
+                        nested_type_info, nested_type_id = self.type_registry.find_type_by_name(field_orig_type)
+                        if nested_type_info and nested_type_id:
+                            child_node = NestedObjectNode(nested_type_info, nested_type_id, field_name, node)
+                            node.add_child(child_node)
+                            
+                            analyze_nested_objects(child_node, visited_types.copy())
+            apply_instance_defaults(node.fields, node.type_info)
+            
+        analyze_nested_objects(root_node)
+        
+        
+        node_by_type = {}
+        def map_nodes(node):
+            type_name = node.type_info.get("name", "")
+            if type_name:
+                node_by_type[type_name] = node
+            for child in node.children:
+                map_nodes(child)
+        map_nodes(root_node)
+        
+        created_nodes = set()
+        instance_map = {}  # Maps node to instance ID
+        current_insertion_index = insertion_index
+        
+        def create_node_instances(node):
+            """Create instances for a node and its dependencies in field order"""
+            if node in created_nodes:
+                return
+                
+            for field_name, field_type, field_orig_type, field_obj in node.field_order:
+                if isinstance(field_obj, ObjectData):
+                    child_node = None
+                    for child in node.children:
+                        if child.field_name == field_name:
+                            child_node = child
+                            break
+                    
+                    if child_node and child_node not in created_nodes:
+                        create_node_instances(child_node)
+                        
+                elif isinstance(field_obj, UserDataData) and hasattr(self.scn, 'has_embedded_rsz') and self.scn.has_embedded_rsz:
+                    nonlocal current_insertion_index
+                    userdata_id = self.viewer.object_operations._create_userdata_instance_for_field(
+                        field_orig_type, current_insertion_index
+                    )
+                    if userdata_id is not None:
+                        field_obj.value = userdata_id
+                        field_obj.string = field_orig_type
+                        current_insertion_index += 1
+            
+            instance = self.viewer._initialize_new_instance(node.type_id, node.type_info)
+            if instance and instance.type_id != 0:
+                self.viewer._insert_instance_and_update_references(current_insertion_index, instance)
+                
+                self.viewer.handler.id_manager.register_instance(current_insertion_index)
+                
+                node.instance_id = current_insertion_index
+                instance_map[node] = current_insertion_index
+                
+                self.scn.parsed_elements[current_insertion_index] = node.fields
+                
+                current_insertion_index += 1
+            
+            created_nodes.add(node)
+        
+        create_node_instances(root_node)
+            
+        def update_references(node):
+            for field_name, field_value in node.fields.items():
+                if isinstance(field_value, ObjectData) and field_value.orig_type:
+                    for child in node.children:
+                        if child.field_name == field_name and child in instance_map:
+                            field_value.value = instance_map[child]
+                            break
+            for child in node.children:
+                update_references(child)
+        
+        update_references(root_node)
+                    
+        root_node_id = root_node.instance_id
+        if root_node_id > 0:
+            self.viewer.object_operations._update_instance_hierarchy(root_node_id, parent_instance_id)
+            
+            obj_data = ObjectData(root_node_id, element_type)
+            self.viewer.object_operations._last_added_object = obj_data
+            
+            return obj_data
+            
+        return None
+
+
+    def _add_element_to_ui_direct(self, array_item, element):
+        return append_array_element_node(self.viewer, array_item, element)
+
+    def _calculate_insertion_index(self, parent_instance_id, parent_field_name):
+        return RszInstanceOperations.find_ordered_insertion_boundary(
+            self.scn.parsed_elements,
+            self.scn.instance_infos,
+            self.type_registry,
+            parent_instance_id,
+            parent_field_name,
+        )
+
+    def _calculate_array_element_insertion_index(self, parent_instance_id, parent_field_name):
+        base_insertion_index = self._calculate_insertion_index(parent_instance_id, parent_field_name)
+        
+        array_data = None
+        if parent_instance_id in self.scn.parsed_elements:
+            array_data = self.scn.parsed_elements[parent_instance_id].get(parent_field_name)
+            
+        if not array_data or not isinstance(array_data, ArrayData):
+            return base_insertion_index
+            
+        if array_data.values:
+            max_instance_id = 0
+            
+            for elem in array_data.values:
+                if is_reference_type(elem) and elem.value > 0:
+                    max_instance_id = max(max_instance_id, elem.value)
+                    
+                    nested_ids = self._collect_all_nested_objects(elem.value)
+                    if nested_ids:
+                        max_instance_id = max(max_instance_id, max(nested_ids))
+            
+            if max_instance_id > 0:
+                return max_instance_id + 1
+                
+        return base_insertion_index
+
+    def _find_array_parent_data(self, array_data, notify=True):
+        """Find parent instance and field for an array"""
+        for instance_id, fields in self.scn.parsed_elements.items():
+            for field_name, field_data in fields.items():
+                if field_data is array_data:
+                    return instance_id, field_name
+        
+        if hasattr(array_data, '_owning_instance_id') and hasattr(array_data, '_owning_field'):
+            return array_data._owning_instance_id, array_data._owning_field
+        
+        if hasattr(self.viewer, 'embedded_contexts'):
+            for context in self.viewer.embedded_contexts:
+                if hasattr(context, 'embedded_instances'):
+                    for instance_id, fields in context.embedded_instances.items():
+                        if isinstance(fields, dict):
+                            for field_name, field_data in fields.items():
+                                if field_data is array_data:
+                                    return instance_id, field_name
+        
+        for instance_id, fields in self.scn.parsed_elements.items():
+            if isinstance(fields, dict):
+                for field_name, field_data in fields.items():
+                    if hasattr(field_data, 'embedded_instances'):
+                        for emb_id, emb_fields in field_data.embedded_instances.items():
+                            if isinstance(emb_fields, dict):
+                                for emb_field_name, emb_field_data in emb_fields.items():
+                                    if emb_field_data is array_data:
+                                        return emb_id, emb_field_name
+        
+        if notify:
+            QMessageBox.warning(self.viewer, "Error", "Could not find array's parent instance")
+        return None
+
+
+    def delete_array_element(self, array_data, element_index):
+        if not array_data or not hasattr(array_data, 'values') or element_index >= len(array_data.values):
+            return False
+            
+        element = array_data.values[element_index]
+        
+        instance_id, ref_type = get_reference_id_and_type(element)
+        
+        if instance_id > 0 and ref_type:
+            if instance_id >= len(self.scn.instance_infos):
+                print(f"Warning: Invalid {ref_type} instance ID {instance_id}")
+                del array_data.values[element_index]
+                self.viewer.mark_modified()
+                return True
+                
+            is_referenced_elsewhere = self._check_instance_referenced_elsewhere(
+                instance_id, array_data, element_index, ref_type
+            )
+            
+            if is_referenced_elsewhere:
+                print(f"{ref_type.capitalize()} {instance_id} is referenced elsewhere - only removing reference")
+                del array_data.values[element_index]
+                self.viewer.mark_modified()
+                return True
+            
+            print(f"Deleting {ref_type} instance {instance_id}")
+            
+            # First remove the array element to ensure it doesn't interfere with deletion
+            del array_data.values[element_index]
+            
+            if self._delete_instance_for_reference(instance_id, ref_type):
+                self.viewer.mark_modified()
+                return True
+            
+            return False
+        else:
+            del array_data.values[element_index]
+            self.viewer.mark_modified()
+            return True
+    
+    def _delete_instance_for_reference(self, instance_id, ref_type):
+        if ref_type == "object":
+            return self._delete_instance_and_children(instance_id)
+        
+        all_nested_objects = {instance_id}
+        
+        try:
+            id_adjustments = self._build_deletion_id_adjustments(all_nested_objects)
+            
+            self._update_references_before_deletion(
+                all_nested_objects, id_adjustments
+            )
+            
+            self._remove_deleted_instance_infos(all_nested_objects)
+            
+            for i, idx in enumerate(self.scn.object_table):
+                if idx in all_nested_objects:
+                    self.scn.object_table[i] = 0
+                elif idx in id_adjustments:
+                    self.scn.object_table[i] = id_adjustments[idx]
+            
+            if ref_type == "userdata":
+                self.viewer._cleanup_userdata_for_instance(instance_id)
+
+            self.scn.parsed_elements = RszInstanceOperations.remap_instance_fields(
+                self.scn.parsed_elements,
+                id_adjustments,
+                all_nested_objects,
+                update_references=False,
+            )
+
+            self.scn.instance_hierarchy = RszInstanceOperations.remap_hierarchy(
+                self.scn.instance_hierarchy, id_adjustments, all_nested_objects
+            )
+            
+            self.viewer._update_userdata_references(all_nested_objects, id_adjustments)
+            
+            for deleted_id in all_nested_objects:
+                self.viewer.handler.id_manager.remove_instance(deleted_id)
+                
+            for old_id, new_id in id_adjustments.items():
+                if new_id >= 0 and old_id != new_id:
+                    self.viewer.handler.id_manager.update_instance_id(old_id, new_id)
+            
+            return True
+        except Exception as e:
+            print(f"Error during {ref_type} deletion: {str(e)}")
+            import traceback
+            traceback.print_exc()
+            return False
+    
+    def _is_reference_match(self, ref_obj, instance_id, ref_type):
+        if ref_type == "object":
+            return isinstance(ref_obj, ObjectData) and ref_obj.value == instance_id
+        elif ref_type == "userdata":
+            return isinstance(ref_obj, UserDataData) and ref_obj.value == instance_id
+        return False
+
+    def _build_deletion_id_adjustments(self, deleted_ids):
+        return RszInstanceOperations.build_deletion_id_adjustments(
+            len(self.scn.instance_infos),
+            deleted_ids,
+            include_deleted=True,
+        )
+
+    def _remove_deleted_instance_infos(self, deleted_ids):
+        self.scn.instance_infos = [
+            info for i, info in enumerate(self.scn.instance_infos)
+            if i not in deleted_ids
+        ]
+    
+    def _check_instance_referenced_elsewhere(self, instance_id, current_array, current_index=None, ref_type="object"):
+        parent_data = self._find_array_parent_data(current_array)
+        if not parent_data:
+            return True
+            
+        parent_instance_id, _ = parent_data
+        
+        # Instances in (min_id, max_id] are taken as the owning component's; their references don't count.
+        min_id = 0
+        max_id = parent_instance_id
+        
+        component_object_id = -1
+        for i, obj_id in enumerate(self.scn.object_table):
+            if obj_id == parent_instance_id:
+                component_object_id = i
+                break
+        
+        if component_object_id >= 0:
+            for go in self.scn.gameobjects:
+                if go.id < component_object_id and component_object_id <= go.id + go.component_count:
+                    
+                    # 1-based index among the GameObject's components.
+                    component_index = component_object_id - go.id
+                    
+                    if component_index > 1:
+                        prev_comp_obj_id = go.id + (component_index - 1)
+                        if prev_comp_obj_id < len(self.scn.object_table):
+                            prev_comp_instance_id = self.scn.object_table[prev_comp_obj_id]
+                            if prev_comp_instance_id > 0:
+                                # A component's instances follow the previous component's.
+                                min_id = prev_comp_instance_id
+                                max_id = parent_instance_id
+                    break
+        
+        print(f"Checking if {ref_type} {instance_id} is referenced outside range: {min_id}-{max_id}")
+        
+        for check_id, fields in self.scn.parsed_elements.items():
+            if min_id < check_id <= max_id:
+                continue
+                
+            for field_name, ref_obj, array_index in iter_field_reference_entries(fields):
+                if self._is_reference_match(ref_obj, instance_id, ref_type):
+                    field_label = field_name if array_index is None else f"{field_name}[{array_index}]"
+                    print(f"  Found external reference from instance {check_id}, field {field_label}")
+                    return True
+
+            for field_data in fields.values():
+                if hasattr(field_data, 'embedded_instances'):
+                    for emb_id, emb_fields in field_data.embedded_instances.items():
+                        if isinstance(emb_fields, dict):
+                            for _, ref_obj, _ in iter_field_reference_entries(emb_fields):
+                                if self._is_reference_match(ref_obj, instance_id, ref_type):
+                                    return True
+        
+        if current_index is not None and isinstance(current_array, ArrayData):
+            for i, item in enumerate(current_array.values):
+                if i != current_index:
+                    if self._is_reference_match(item, instance_id, ref_type):
+                        print(f"  Found another reference in same array at index {i}")
+                        return True
+        
+        return False
+
+    def _delete_instance_and_children(self, instance_id):
+        if instance_id <= 0 or instance_id >= len(self.viewer.scn.instance_infos):
+            return False
+            
+        all_nested_objects = self._collect_all_nested_objects(instance_id)
+        
+        all_nested_objects.add(instance_id)
+        
+        print(f"Direct deletion of instance {instance_id} with {len(all_nested_objects)-1} nested objects")
+        for nested_id in sorted(all_nested_objects):
+            print(f"  - {nested_id}: {self._get_instance_type_name(nested_id)}")
+        
+        try:
+            deleted_ids = sorted(all_nested_objects, reverse=True)
+            
+            id_adjustments = self._build_deletion_id_adjustments(all_nested_objects)
+            
+            
+            
+            self._update_references_before_deletion(
+                all_nested_objects, id_adjustments
+            )
+            
+            self._remove_deleted_instance_infos(all_nested_objects)
+            
+            for i, instance_id in enumerate(self.scn.object_table):
+                if instance_id in all_nested_objects:
+                    self.scn.object_table[i] = 0
+                elif instance_id in id_adjustments:
+                    self.scn.object_table[i] = id_adjustments[instance_id]
+            
+            self.scn.parsed_elements = RszInstanceOperations.remap_instance_fields(
+                self.scn.parsed_elements,
+                id_adjustments,
+                all_nested_objects,
+                update_references=False,
+            )
+            self.scn.instance_hierarchy = RszInstanceOperations.remap_hierarchy(
+                self.scn.instance_hierarchy, id_adjustments, all_nested_objects
+            )
+            
+            for deleted_id in deleted_ids:
+                self.viewer._cleanup_userdata_for_instance(deleted_id)
+                
+            userdata_mapping = {}
+            for old_id, new_id in id_adjustments.items():
+                if new_id >= 0:  # Only include non-deleted instances
+                    userdata_mapping[old_id] = new_id
+                    
+            # Deleted instances are already cleaned up, so none are passed.
+            self.viewer._update_userdata_references(set(), userdata_mapping)
+            
+            
+            for deleted_id in all_nested_objects:
+                self.viewer.handler.id_manager.remove_instance(deleted_id)
+                
+            for old_id, new_id in id_adjustments.items():
+                if new_id >= 0 and old_id != new_id:
+                    self.viewer.handler.id_manager.update_instance_id(old_id, new_id)
+            
+            return True
+        except Exception as e:
+            print(f"Error during instance deletion: {str(e)}")
+            import traceback
+            traceback.print_exc()
+            return False
+
+    def _collect_all_nested_objects(self, root_instance_id):
+        root_type_id = (
+            self.scn.instance_infos[root_instance_id].type_id
+            if 0 <= root_instance_id < len(self.scn.instance_infos)
+            else 0
+        )
+        type_info = (
+            self.type_registry.get_type_info(root_type_id)
+            if root_type_id > 0
+            else None
+        )
+        root_type_name = type_info.get("name", "") if type_info else ""
+        print(
+            f"Analyzing nested objects for instance {root_instance_id} "
+            f"(type: {root_type_name})"
+        )
+        nested_objects = RszInstanceOperations.collect_owned_instances(
+            self.scn.parsed_elements,
+            root_instance_id,
+            object_table=self.scn.object_table,
+            include_userdata=True,
+            own_all_userdata=self.scn.has_embedded_rsz,
+            valid_instance_ids=range(len(self.scn.instance_infos)),
+        )
+        print(
+            f"Found {len(nested_objects)} nested objects for instance "
+            f"{root_instance_id}:"
+        )
+        for nested_id in sorted(nested_objects):
+            nested_type_id = (
+                self.scn.instance_infos[nested_id].type_id
+                if nested_id < len(self.scn.instance_infos)
+                else 0
+            )
+            nested_type = (
+                self.type_registry.get_type_info(nested_type_id)
+                if nested_type_id > 0
+                else None
+            )
+            nested_type_name = (
+                nested_type.get("name", "Unknown") if nested_type else "Unknown"
+            )
+            print(f"  - Nested object {nested_id}: {nested_type_name}")
+        return nested_objects
+    def _get_instance_type_name(self, instance_id):
+        if instance_id < 0 or instance_id >= len(self.scn.instance_infos):
+            return "Invalid ID"
+        
+        type_id = self.scn.instance_infos[instance_id].type_id
+        type_info = self.type_registry.get_type_info(type_id) if self.type_registry else None
+        
+        return type_info.get("name", f"Unknown (ID: {type_id})") if type_info else f"Unknown Type (ID: {type_id})"
+
+    def _update_references_before_deletion(self, deleted_ids, id_adjustments):
+        RszInstanceOperations.update_references_before_deletion(
+            self.scn.parsed_elements, deleted_ids, id_adjustments
+        )
+
+    def _is_exclusively_referenced_from(self, instance_id, source_id):
+        return RszInstanceOperations.is_exclusively_referenced_from(
+            self.scn.parsed_elements, instance_id, source_id, self.scn.object_table
+        )

@@ -1,0 +1,19 @@
+{
+  "name": "modstudio",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "build": "esbuild static/app.js --bundle --format=iife --target=es2017 --minify --outfile=static/bundle.js --alias:three=./static/three.module.js --alias:three/addons=./static/addons"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "type": "commonjs",
+  "dependencies": {
+    "three": "^0.160.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

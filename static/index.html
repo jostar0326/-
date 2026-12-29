@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0e13">
+  <title>MHRise 模型工坊</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-tab="layers">
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">◆</span>
+        <span>MHRise 模型工坊</span>
+      </div>
+      <div class="top-actions">
+        <span id="engineState" style="font-size:11px;color:#f0a52a;align-self:center;">引擎启动中</span>
+        <button class="btn" id="btnImport">导入</button>
+        <button class="btn primary" id="btnExport">导出</button>
+        <label class="top-cel" title="实时切换卡通渲染预览">
+          <input type="checkbox" id="celToggleTop">
+          <span>卡通</span>
+        </label>
+        <button class="btn ghost icon-btn" id="btnFit" title="重置视角">⟲</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="panel left" id="panelLayers">
+        <div class="panel-handle" aria-label="拖动调整面板"><span></span></div>
+        <div class="panel-head">
+          <h2>材质层</h2>
+          <span class="muted" id="layerCount"></span>
+        </div>
+        <div class="scroll" id="layerList">
+          <div class="empty-panel">导入模型后在这里显示材质层</div>
+        </div>
+      </aside>
+
+      <section class="viewport" id="viewport">
+        <canvas id="canvas"></canvas>
+        <div class="empty-state" id="emptyState">
+          <div class="empty-mark">◈</div>
+          <h1>导入一个 MHRise 模型</h1>
+          <p>选择 <b>.mesh</b> + <b>.mdf2</b>、散包 <b>zip</b> 或 <b>.pak</b> mod（含 pak 的 zip 也行），选完自动导入。</p>
+          <button class="btn primary" id="emptyImport">选择文件</button>
+        </div>
+        <div class="viewport-info" id="viewportInfo"></div>
+        <div class="viewport-hint">左键拖动旋转 · 滚轮/双指缩放 · 右键拖动平移</div>
+      </section>
+
+      <aside class="panel right" id="panelRight">
+        <div class="panel-handle" aria-label="拖动调整面板"><span></span></div>
+        <section class="section" id="sectionMaterial">
+          <div class="panel-head">
+            <h2>材质</h2>
+            <span class="muted" id="selMatName"></span>
+          </div>
+          <div class="scroll editor" id="materialEditor">
+            <div class="empty-panel">选择一个材质层查看属性</div>
+          </div>
+        </section>
+        <section class="section" id="sectionCel">
+          <div class="panel-head">
+            <h2>卡通渲染</h2>
+            <span class="muted">实时预览</span>
+          </div>
+          <div class="scroll editor" id="celEditor"></div>
+        </section>
+        <section class="section" id="sectionElectroplate">
+          <div class="panel-head">
+            <h2>电镀</h2>
+            <span class="muted" id="selElectroName"></span>
+          </div>
+          <div class="scroll editor" id="electroplateEditor"></div>
+        </section>
+        <section class="section" id="sectionSkeleton">
+          <div class="panel-head">
+            <h2>骨骼</h2>
+            <span class="muted">预览骨骼</span>
+          </div>
+          <div class="scroll editor" id="skeletonEditor"></div>
+        </section>
+      </aside>
+    </main>
+
+    <nav class="mobile-tabs" id="mobileTabs">
+      <button data-tab="layers" class="active">图层</button>
+      <button data-tab="material">材质</button>
+      <button data-tab="cel">卡通</button>
+      <button data-tab="electroplate">电镀</button>
+      <button data-tab="skeleton">骨骼</button>
+    </nav>
+
+    <div class="modal hidden" id="modal">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 id="modalTitle">导入模型</h2>
+          <button class="icon-text" id="modalClose" aria-label="关闭">×</button>
+        </div>
+        <div id="modalBody"></div>
+      </div>
+    </div>
+
+    <div class="toast hidden" id="toast"></div>
+    <input type="file" id="fileInput" multiple hidden>
+  </div>
+  <script src="app-config.js"></script>
+  <script>
+  (function () {
+    window.__mhrsBooted = false;
+    function show(msg) {
+      var d = document.getElementById('bootError');
+      if (!d) {
+        d = document.createElement('div');
+        d.id = 'bootError';
+        d.style.cssText = 'position:fixed;left:8px;right:8px;top:56px;z-index:99999;background:#7a1f1f;color:#fff;padding:10px;border-radius:8px;font-size:13px;white-space:pre-wrap;line-height:1.4;';
+        document.body.appendChild(d);
+      }
+      d.textContent = msg;
+    }
+    window.showBootError = show;
+    window.addEventListener('error', function (e) { show('脚本错误：' + (e.message || e.error || '未知')); });
+    window.addEventListener('unhandledrejection', function (e) { show('脚本异常：' + ((e.reason && e.reason.message) || e.reason || '未知')); });
+    setTimeout(function () { if (!window.__mhrsBooted) show('界面脚本未启动：WebView 不支持当前脚本或资源加载失败'); }, 8000);
+  })();
+  </script>
+  <script src="bundle.js"></script>
+</body>
+</html>
