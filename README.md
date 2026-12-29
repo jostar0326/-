@@ -36,15 +36,13 @@ python3 server.py
 # 打开 http://localhost:8765/
 ```
 
-网页版只监听本机回环地址（localhost / 127.0.0.1），不会把服务暴露到公网，也不会上传你的 IP。
-
 改端口：
 
 ```bash
 MODSTUDIO_PORT=8766 python3 server.py
 ```
 
-Windows 可直接双击 `启动网页版.bat`（如果存在）；Linux/macOS 用 `./start.sh`。
+Windows 可双击 `start_web.bat`；Linux/macOS 用 `./start.sh`。
 
 ## 从源码构建 APK
 
