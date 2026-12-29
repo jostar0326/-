@@ -3,7 +3,7 @@
 面向《怪物猎人 崛起 / 曙光》外观 MOD 的模型、MDF 材质与贴图预览编辑器。
 
 - **Android 离线 App**：内置 Python 后端与 Three.js 前端，导入 `.mesh` / `.mdf2` / 含 pak 的 mod zip，实时预览并导出修改后的 zip。
-- **本地 Web 版**：同一套前端 + Python 后端，浏览器打开 `http://127.0.0.1:8765/` 使用。
+- **本地 Web 版**：同一套前端 + Python 后端，浏览器打开 `http://localhost:8765/` 使用。
 - 前端：Three.js；后端：纯 Python（numpy / Pillow / texture2ddecoder），解析复用 RE Mesh Editor、MHR Studio、REasy 等工具。
 
 ![preview](docs/preview.png)
@@ -33,8 +33,10 @@ Android 版首次启动会解压内置便携 Python 运行时（约 10–30 秒�
 ```bash
 pip install -r requirements.txt
 python3 server.py
-# 打开 http://127.0.0.1:8765/
+# 打开 http://localhost:8765/
 ```
+
+网页版只监听本机回环地址（localhost / 127.0.0.1），不会把服务暴露到公网，也不会上传你的 IP。
 
 改端口：
 

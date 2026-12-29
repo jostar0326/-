@@ -45,7 +45,7 @@ MHRise / Sunbreak 外观 MOD 的模型、MDF 材质与贴图预览编辑器。
 - 本工具为粉丝项目，与 Capcom 无关；游戏资源版权归 Capcom 所有。
 - 预览不是完整 RE Engine 着色器，mod 自定义 Shader/动画/物理可能无法完全还原。
 - 导出为 zip，请自行放回 mod 目录/启动器。
-- 网页版运行：`pip install -r requirements.txt && python3 server.py`，打开 `http://127.0.0.1:8765/`。
+- 网页版运行：`pip install -r requirements.txt && python3 server.py`，打开 `http://localhost:8765/`。
 ```
 
 ## 短描述备选（更短）
