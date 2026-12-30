@@ -35,6 +35,7 @@ const state = {
   panelCollapsed: false,
   panelHeights: {},
   electroplateEnabled: false,
+  electroplateExplicit: false,
   skeletons: [],
   skeleton: '',
   builtinCel: false,
@@ -567,8 +568,9 @@ function getMaterialForLayer(layer) {
   const group = state.materialsByKey.get(entry.key);
   if (!group) return null;
   if (state.cel.enabled) {
-    // 同时开启电镀和卡通时：表面用 PBR 电镀材质，描边仍由 cel 的黑壳负责。
-    return state.electroplateEnabled ? group.std : group.toon;
+    // 只有用户主动开启电镀时才切换 PBR 表面；自动按 MDF 检测出的反射
+    // 不能覆盖卡通材质的 Toon 表面。
+    return (state.electroplateEnabled && state.electroplateExplicit) ? group.std : group.toon;
   }
   return group.std;
 }
@@ -667,6 +669,7 @@ function loadProject(data) {
   state.mdfMaterials = data.mdfMaterials || [];
   state.selectedLayerId = (data.layers && data.layers.length) ? data.layers[0].id : null;
   state.electroplateEnabled = false;
+  state.electroplateExplicit = false;
   state.skeletons = data.skeletons || [];
   state.skeleton = '';
   state.builtinCel = !!data.builtinCel;
@@ -703,6 +706,15 @@ function loadProject(data) {
     return true;
   });
   state.meshMaterials = deduped;
+
+  // MDF 自带金属/反射参数时直接按原值预览，不要因为“电镀”预览开关默认关闭
+  // 就强制成 metalness=0.12、roughness=0.6，导致有反射层的 mod 看起来暗淡无光。
+  state.electroplateEnabled = !state.cel.enabled && deduped.some((entry) => {
+    if (!entry) return false;
+    const metal = propValue(entry, 'Metallic_Param', 0);
+    const film = propValue(entry, 'Film_Blend', 0);
+    return metal >= 0.5 || film >= 0.5;
+  });
 
   updateGradient();
   for (const entry of unique) {
@@ -1148,6 +1160,7 @@ function renderSkeletonTab() {
 
 function setElectroplatePreview(on) {
   state.electroplateEnabled = !!on;
+  state.electroplateExplicit = true;
   for (const e of uniqueMaterialEntries()) applyEntryToThree(e);
   refreshAllLayers();
 }

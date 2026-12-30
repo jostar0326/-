@@ -459,18 +459,58 @@ def inject_prefab(prefab_bytes, prefab_name):
 
 
 # ----------------------------------------------------------- preview data ---
-def preview_viscon_group(pr):
+def _viscon_group_stats(groups):
+    """Bounding boxes/vertex counts for each LOD0 visibility group."""
+    out = []
+    for vg in groups:
+        pts = []
+        count = 0
+        for sub in vg.subMeshList:
+            p = np.asarray(sub.vertexPosList, dtype=np.float32)
+            if p.size:
+                pts.append(p.reshape(-1, 3))
+                count += len(p)
+        if not pts:
+            out.append(None)
+            continue
+        a = np.concatenate(pts, axis=0)
+        lo, hi = a.min(0), a.max(0)
+        out.append({'verts': count, 'lo': lo, 'hi': hi, 'size': hi - lo})
+    return out
+
+
+def preview_viscon_groups(pr):
+    """Choose viscon groups to draw.
+
+    Armor meshes commonly put every separate piece (chest, arms, legs, helm)
+    in its own viscon group; all of them are needed. Some monsters use two
+    groups covering the same whole-body extent as alternatives (for example
+    the small and large 帝皇驹 mounts); those must not be overlaid. When two
+    or more groups each span most of the model, show only the largest group.
+    """
     groups = pr.mainMeshLODList[0].visconGroupList
     if not groups:
         return []
-    # viscon 组是互斥的可见性变体；3.3.5 行为是显示第一组（低模/默认外观），
-    # 其他组（如帝皇驹的大 Zet 组）是备用变体，不叠加也不自动替换。
-    return groups[0]
+    if len(groups) == 1:
+        return [0]
+    stats = _viscon_group_stats(groups)
+    valid = [i for i, st in enumerate(stats) if st and st['verts'] > 0]
+    if not valid:
+        return [0]
+    los = np.stack([stats[i]['lo'] for i in valid])
+    his = np.stack([stats[i]['hi'] for i in valid])
+    lo, hi = los.min(0), his.max(0)
+    overall = np.maximum(hi - lo, 1e-6)
+    full = [i for i in valid if np.all(stats[i]['size'] >= overall * 0.6)]
+    if len(full) >= 2:
+        return [max(full, key=lambda i: stats[i]['verts'])]
+    return valid
 
 
 def lod0_submeshes(pr):
-    vg = preview_viscon_group(pr)
-    return list(vg.subMeshList) if vg else []
+    """All LOD0 submeshes in stable flattened order across viscon groups."""
+    return [sub for vg in pr.mainMeshLODList[0].visconGroupList
+            for sub in vg.subMeshList]
 
 
 def preview_from_parsed(pr, mesh_materials, textures, sid, meta, warnings):
@@ -479,11 +519,18 @@ def preview_from_parsed(pr, mesh_materials, textures, sid, meta, warnings):
     lod0 = pr.mainMeshLODList[0]
     if not lod0.visconGroupList:
         raise ValueError('mesh 没有任何 viscon group')
-    subs = list(preview_viscon_group(pr).subMeshList) if preview_viscon_group(pr) else []
+    selected_groups = set(preview_viscon_groups(pr))
+    subs = []
+    flat = 0
+    for gi, vg in enumerate(lod0.visconGroupList):
+        for si, s in enumerate(vg.subMeshList):
+            if gi in selected_groups:
+                subs.append((flat, gi, si, s))
+            flat += 1
     layers = []
     gmin = [float('inf')] * 3
     gmax = [float('-inf')] * 3
-    for idx, s in enumerate(subs):
+    for idx, group_idx, sub_idx, s in subs:
         pos = np.asarray(s.vertexPosList, dtype=np.float32)
         if pos.size == 0:
             continue
@@ -514,6 +561,8 @@ def preview_from_parsed(pr, mesh_materials, textures, sid, meta, warnings):
         layers.append({
             'id': idx,
             'submeshIndex': idx,
+            'visconGroup': group_idx,
+            'submeshInGroup': sub_idx,
             'materialIndex': mi,
             'materialName': mat['name'] if mat else ('材质 %d' % mi),
             'baseBody': (raw_mname == 'Body' and n <= 1000),
@@ -968,8 +1017,13 @@ def create_session(mesh_name, mesh_data, mdf_name, mdf_data,
         warnings.append('检测到原 mesh 含 ShapeKey/BlendShape；本工具当前只编辑主网格，导出时可能不会保留 ShapeKey。')
     if len(pr.mainMeshLODList) > 1:
         warnings.append('检测到 %d 个 LOD；预览使用 LOD0，导出会尽量把材质层修改同步到所有 LOD。' % len(pr.mainMeshLODList))
-    if len(pr.mainMeshLODList[0].visconGroupList) > 1:
-        warnings.append('检测到多个 viscon 组；预览显示 LOD0 第一个组（其余互斥变体不叠加）。')
+    groups0 = pr.mainMeshLODList[0].visconGroupList
+    if len(groups0) > 1:
+        selected0 = preview_viscon_groups(pr)
+        if len(selected0) < len(groups0):
+            warnings.append('检测到 %d 个 viscon 组，其中有整模互斥变体；预览只显示主变体，其余组保留在导出中。' % len(groups0))
+        else:
+            warnings.append('检测到 %d 个 viscon 组；预览合并显示全部部件。' % len(groups0))
     textures = []
     for name, data in (texture_inputs or []):
         t = prepare_texture(name, data)
@@ -1118,6 +1172,25 @@ def path_hashes(path):
             murmur3_32(p.upper().encode('utf-16le')))
 
 
+_PL279_PATH_CACHE = {}
+
+
+def _pl279_path_map():
+    if not _PL279_PATH_CACHE:
+        names = []
+        for part in ('wst', 'arm', 'body', 'leg', 'helm'):
+            for ext in ('mesh.2109148288', 'mdf2.23', 'chain.48', 'user.2'):
+                names.append('natives/nsw/player/mod/f/pl279/f_%s279.%s' % (part, ext))
+        names += [
+            'natives/nsw/player/mod/f/pl279/f_wst279_drv.jcns.21',
+            'natives/nsw/player/mod/f/bone/f_shadow.mesh.2109148288',
+        ]
+        for path in names:
+            lo, up = path_hashes(path)
+            _PL279_PATH_CACHE[lo] = (path, up)
+    return _PL279_PATH_CACHE
+
+
 def read_pak_entries(data, prefix='p'):
     """从 MHRise .pak 字节中取出 mesh/mdf/tex/pfb 资源（靠魔数识别，不依赖路径表）。"""
     if len(data) < 16 or data[:4] != b'KPKA':
@@ -1147,6 +1220,9 @@ def read_pak_entries(data, prefix='p'):
         magic = payload[:4]
         base = '__%s_%03d' % (prefix, idx)
         entry = {'data': payload, 'lo': lo, 'up': up}
+        known = _pl279_path_map().get(lo)
+        if known and known[1] == up:
+            entry['path'] = known[0]
         if magic == b'MESH':
             entry['name'] = base + '.mesh.2109148288'
         elif magic == b'MDF\x00':
@@ -1547,6 +1623,13 @@ def handle_import(payload):
         mesh_info_cache[h] = (mats, verts, subs)
         return mats, verts, subs
 
+    def mesh_is_full_body(me):
+        # A complete armor set packed into one mesh (usually f_body/f_helm)
+        # must not be overlaid with another complete set from the same pak.
+        mats, verts, subs = mesh_info(me)
+        core = {'armor', 'leg', 'arm', 'waist', 'helm', 'inner'}
+        return verts >= 30000 and len(mats & core) >= 3 and subs > 1
+
     mdf_info_cache = {}
 
     def mdf_info(e):
@@ -1607,7 +1690,7 @@ def handle_import(payload):
         variant_cache[h] = var
         return var
 
-    mdf_by_stem = {mdf_stem(e['name']): e for e in mdfs}
+    mdf_by_stem = {mdf_stem(e.get('path') or e['name']): e for e in mdfs}
     used_mdfs = set()
     parts = []
     for me in meshes:
@@ -1615,7 +1698,7 @@ def handle_import(payload):
         if not mats:
             continue
         candidates = []
-        exact = mdf_by_stem.get(mesh_stem(me['name']))
+        exact = mdf_by_stem.get(mesh_stem(me.get('path') or me['name']))
         if exact is not None:
             candidates.append(exact)
         for xe in mdfs:
@@ -1661,6 +1744,7 @@ def handle_import(payload):
     parts.sort(key=lambda p: (-variant_stats.get(variant_of(p[1]), (0, 0))[0],
                               variant_of(p[1]), -len(p[0]['data'])))
 
+    full_body_idx = {i for i, (cm, _cx) in enumerate(parts) if mesh_is_full_body(cm)}
     choice = payload.get('choice')
     if choice is None and len(parts) > 1:
         choices = []
@@ -1670,7 +1754,7 @@ def handle_import(payload):
         # 合并选项排在最前面，优先推荐贴图最全的变体（如男号 6/6）。
         for var, idxs in sorted(groups.items(),
                                 key=lambda kv: (-variant_stats.get(kv[0], (0, 0))[0], kv[0])):
-            if len(idxs) < 2:
+            if len(idxs) < 2 or sum(1 for i in idxs if i in full_body_idx) > 1:
                 continue
             key = ('all:' + var) if var else 'all'
             tm, tt = variant_stats.get(var, (0, 0))
@@ -1687,7 +1771,11 @@ def handle_import(payload):
             cmats, cverts, csubs = mesh_info(cm)
             var = variant_of(cx)
             prefix = (var + ' · ') if var else ''
-            label = prefix + '、'.join(sorted(cmats)[:4]) + ' · %d 顶点 · %d 层' % (cverts, csubs)
+            stem = mesh_stem(cm.get('path') or cm['name'])
+            body_tag = ''
+            if ci in full_body_idx:
+                body_tag = ' · 全身甲（带盾）' if 'shield' in cmats else ' · 全身甲（无盾）'
+            label = prefix + stem + body_tag + ' · ' + '、'.join(sorted(cmats)[:4]) + ' · %d 顶点 · %d 层' % (cverts, csubs)
             choices.append({
                 'index': ci, 'label': label, 'materials': sorted(cmats),
                 'vertices': cverts, 'layers': csubs, 'variant': var,
@@ -1702,8 +1790,16 @@ def handle_import(payload):
                 parts = [p for p in parts if variant_of(p[1]) == vkey]
                 if not parts:
                     raise ValueError('选择的模型组为空')
-            auto_warnings.append('已选择合并 %d 个部件（%s）。' %
-                                 (len(parts), variant_of(parts[0][1]) or '默认'))
+            # Older clients may send "all" even when the modal no longer offers
+            # it. Never overlay two complete armor sets; keep the largest one.
+            full = [p for p in parts if mesh_is_full_body(p[0])]
+            if len(full) > 1:
+                best = max(full, key=lambda p: mesh_info(p[0])[1])
+                parts = [best]
+                auto_warnings.append('检测到多个全身甲变体，已只保留体积最大的一件；其余变体请单独选择。')
+            else:
+                auto_warnings.append('已选择合并 %d 个部件（%s）。' %
+                                     (len(parts), variant_of(parts[0][1]) or '默认'))
         else:
             try:
                 idx = int(cs)
@@ -1723,8 +1819,8 @@ def handle_import(payload):
         bind_pak_texture_names(parts, textures)
         texture_inputs = [(e['name'], e['data']) for e in textures]
         return create_session_multi(
-            [{'mesh_name': m['name'], 'mesh_data': m['data'],
-              'mdf_name': x['name'], 'mdf_data': x['data']} for m, x in parts],
+            [{'mesh_name': m.get('path') or m['name'], 'mesh_data': m['data'],
+              'mdf_name': x.get('path') or x['name'], 'mdf_data': x['data']} for m, x in parts],
             texture_inputs, auto_warnings, skeleton_inputs, cel_files)
 
     mesh, mdf = parts[0]
@@ -1741,7 +1837,8 @@ def handle_import(payload):
         warnings.append('未选择 prefab；卡通包会导出描边 mesh/mdf，但不会自动改 prefab。')
     bind_pak_texture_names([(mesh, mdf)], textures)
     texture_inputs = [(e['name'], e['data']) for e in textures]
-    return create_session(mesh['name'], mesh['data'], mdf['name'], mdf['data'],
+    return create_session(mesh.get('path') or mesh['name'], mesh['data'],
+                          mdf.get('path') or mdf['name'], mdf['data'],
                           prefab['name'] if prefab else None, prefab['data'] if prefab else None,
                           texture_inputs, warnings, skeleton_inputs, cel_files)
 
@@ -1907,14 +2004,25 @@ def apply_material_edits(mdf, edits):
 
 
 def apply_layer_edits(pr, layers_edit):
+    """Apply layer visibility/material edits with flattened (group, submesh) ids.
+
+    Preview layer ids are the flattened index across all LOD0 viscon groups.
+    A group that is intentionally not shown in the preview stays untouched in
+    the export; edits only affect the flattened ids sent by the frontend.
+    """
     if not pr.mainMeshLODList or not pr.mainMeshLODList[0].visconGroupList:
         raise ValueError('mesh 结构不完整')
-    base_group = pr.mainMeshLODList[0].visconGroupList[0]
-    base_subs = list(base_group.subMeshList)
-    n0 = len(base_subs)
+    groups0 = pr.mainMeshLODList[0].visconGroupList
+    flat = []
+    for gi, vg in enumerate(groups0):
+        for si, sub in enumerate(vg.subMeshList):
+            flat.append((gi, si, sub))
+    if not flat:
+        raise ValueError('mesh 没有可编辑的子网格')
     if not layers_edit:
-        layers_edit = [{'submeshIndex': i, 'materialIndex': int(base_subs[i].materialIndex),
-                        'visible': True, 'outline': True} for i in range(n0)]
+        layers_edit = [{'submeshIndex': i, 'materialIndex': int(sub.materialIndex),
+                        'visible': True, 'outline': True}
+                       for i, (_, _, sub) in enumerate(flat)]
     edit_by_idx = {}
     ordered = []
     for le in layers_edit:
@@ -1922,51 +2030,53 @@ def apply_layer_edits(pr, layers_edit):
             idx = int(le.get('submeshIndex'))
         except Exception:
             continue
-        if 0 <= idx < n0 and idx not in edit_by_idx:
+        if 0 <= idx < len(flat) and idx not in edit_by_idx:
             edit_by_idx[idx] = le
             ordered.append(idx)
-    # Add any missing layers as visible defaults.
-    for i in range(n0):
-        if i not in edit_by_idx:
-            edit_by_idx[i] = {'submeshIndex': i, 'materialIndex': int(base_subs[i].materialIndex),
+    if not ordered:
+        ordered = list(range(len(flat)))
+        for i in ordered:
+            edit_by_idx[i] = {'submeshIndex': i, 'materialIndex': int(flat[i][2].materialIndex),
                               'visible': True, 'outline': True}
-            ordered.append(i)
     visible_order = [i for i in ordered if edit_by_idx[i].get('visible', True)]
     if not visible_order:
         raise ValueError('至少保留一个可见材质层')
-
-    # Apply material assignments across all LODs/groups by submesh index.
-    for lod in pr.mainMeshLODList:
-        for vg in lod.visconGroupList:
-            for i, sub in enumerate(vg.subMeshList):
-                le = edit_by_idx.get(i)
-                if le is not None and le.get('materialIndex') is not None:
-                    try:
-                        mi = int(le['materialIndex'])
-                    except Exception:
-                        continue
-                    if 0 <= mi < len(pr.materialNameList):
-                        sub.materialIndex = mi
-
-    hull_subs = [base_subs[i] for i in ordered
+    edits_gs = {(flat[i][0], flat[i][1]): edit_by_idx[i] for i in ordered}
+    hull_subs = [flat[i][2] for i in ordered
                  if edit_by_idx[i].get('visible', True) and edit_by_idx[i].get('outline', True)]
 
-    # Reorder/filter layers in every group.
+    # Material values and visibility are synchronized to matching LODs/groups.
     for lod in pr.mainMeshLODList:
-        for vg in lod.visconGroupList:
-            subs = vg.subMeshList
-            used = set()
+        for gi, vg in enumerate(lod.visconGroupList):
+            group_edits = {si: edits_gs[(gi, si)] for (g, si) in edits_gs if g == gi}
+            if not group_edits:
+                continue
+            for si, sub in enumerate(vg.subMeshList):
+                le = group_edits.get(si)
+                if le is None or le.get('materialIndex') is None:
+                    continue
+                try:
+                    mi = int(le['materialIndex'])
+                except Exception:
+                    continue
+                if 0 <= mi < len(pr.materialNameList):
+                    sub.materialIndex = mi
+            ordered_si = [si for (gi0, si) in edits_gs if gi0 == gi]
+            # Keep the frontend order, drop hidden layers, and preserve any
+            # submesh that was not part of this preview selection.
             new_subs = []
-            for i in visible_order:
-                if i < len(subs):
-                    new_subs.append(subs[i])
-                    used.add(i)
-            for i, sub in enumerate(subs):
-                if i not in used and i not in edit_by_idx:
+            used = set()
+            for si in ordered_si:
+                if si >= len(vg.subMeshList):
+                    continue
+                used.add(si)
+                if group_edits.get(si, {}).get('visible', True):
+                    new_subs.append(vg.subMeshList[si])
+            for si, sub in enumerate(vg.subMeshList):
+                if si not in used:
                     new_subs.append(sub)
             vg.subMeshList = new_subs
     return hull_subs
-
 
 def filename_base_for_export(session, prefab_info=None, hull=False):
     mesh_ver = session['mesh_version']

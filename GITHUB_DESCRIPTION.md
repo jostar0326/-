@@ -19,17 +19,17 @@ English:
 
 ## Release 标题
 
-`MHRise 模型工坊 v3.5.1`
+`MHRise 模型工坊 v3.5.2`
 
 ## Release 说明（可直接粘贴）
 
 ```markdown
-# MHRise 模型工坊 v3.5.1
+# MHRise 模型工坊 v3.5.2
 
 MHRise / Sunbreak 外观 MOD 的模型、MDF 材质与贴图预览编辑器。
 
 ## 下载
-- Android 离线 APK：见下方 Assets（`MHRise模型工坊-v3.5.1.apk`）
+- Android 离线 APK：见下方 Assets（`MHRise模型工坊-v3.5.2.apk`）
 
 ## 功能
 - 导入 `.mesh` + `.mdf2`、散件 zip、含 pak 的 mod zip
@@ -40,6 +40,9 @@ MHRise / Sunbreak 外观 MOD 的模型、MDF 材质与贴图预览编辑器。
 - 骨骼 JSON 应用（预览比例修正）
 - 导出标准 mesh/mdf zip 或卡通描边包
 - 内置雷狼龙本体贴图回退，修复部分随从/武器 mod 缺贴图问题
+- 修复多 viscon 组模型只显示第一组的问题（例如帝皇铠甲只显示胸甲）
+- 导入时按 MDF 自带金属度/反射参数自动启用反射预览
+- 多套全身甲变体不再默认合并重叠，导出保留原始 pl279 资源文件名
 
 ## 说明
 - 本工具为粉丝项目，与 Capcom 无关；游戏资源版权归 Capcom 所有。

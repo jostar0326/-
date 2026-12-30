@@ -115,8 +115,8 @@ def build_manifest(attrs_order, elements) -> bytes:
 
     # <manifest>
     start("manifest", [s_attr("package", PKG, ns=False),
-                       attr("versionCode", TYPE_INT, 60),
-                       attr("versionName", TYPE_STRING, pool.i("v3.5.0"))])
+                       attr("versionCode", TYPE_INT, 62),
+                       attr("versionName", TYPE_STRING, pool.i("v3.5.2"))])
     # 命名空间节点
     ns_chunk = struct.pack("<HHI", 0x0100, 16, 24) + struct.pack("<II", 1, 0xFFFFFFFF) \
         + struct.pack("<ii", pool.i("android"), pool.i(ANDROID_NS))
